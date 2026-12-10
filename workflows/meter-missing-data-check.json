@@ -1,0 +1,276 @@
+{
+  "id": "smm-meter-missing-data-check",
+  "name": "meter-missing-data-check",
+  "active": false,
+  "nodes": [
+    {
+      "id": "b666323f-fee5-4dc3-a02a-223bf69e1c98",
+      "name": "Every 15 Seconds",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "79354e71-b6f2-45b9-ae2f-c0f2639ea8f7",
+      "name": "Check Missing Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT check_missing_data() AS result",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "dbd067ff-328d-4404-a3e9-ccd87d552efa",
+      "name": "Has Events?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ab0a1bfe-e706-43ea-a1ac-7214cab807e8",
+              "leftValue": "={{ $json.result.events.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "654f3c0d-4350-4e17-afea-2db6d0532a0f",
+      "name": "Kick Dispatch",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "smm-alert-dispatch"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "557b7fe6-8eec-4e92-ae07-99c0d9daac6d",
+      "name": "Ingestion Down?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b27b7bd9-c8aa-47b6-ac43-e9563504a86a",
+              "leftValue": "={{ $('Check Missing Data').first().json.result.ingestion_down === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f965fb2b-d560-4841-a90d-5db69a7e6bdf",
+      "name": "No Telemetry At All",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        200
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "No telemetry from any meter: check meter-ingest activation and the MQTT credential"
+      }
+    },
+    {
+      "id": "5eaadc87-8b37-4d5d-a5fa-771c1c85bc02",
+      "name": "1. Find silent meters",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "content": "## 1. Find silent meters\nOpens a \"no data\" incident when a meter stops reporting.",
+        "width": 520,
+        "height": 120,
+        "color": 7
+      }
+    },
+    {
+      "id": "eb4d5f7f-d310-47d8-a826-a0a5ee772bf8",
+      "name": "2. Kick alerts",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        520,
+        40
+      ],
+      "parameters": {
+        "content": "## 2. Kick alerts\nSends the new incidents without waiting for the sweeper.",
+        "width": 420,
+        "height": 120,
+        "color": 7
+      }
+    },
+    {
+      "id": "79d41eb9-e8a6-4aae-aeb9-68b1f71065ae",
+      "name": "3. Fleet watchdog",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        960,
+        40
+      ],
+      "parameters": {
+        "content": "## 3. Fleet watchdog\nNot one meter heard: ingestion itself is broken, so the run fails and the error handler reports it.",
+        "width": 480,
+        "height": 120,
+        "color": 3
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Check Missing Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Missing Data": {
+      "main": [
+        [
+          {
+            "node": "Has Events?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Events?": {
+      "main": [
+        [
+          {
+            "node": "Kick Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ingestion Down?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kick Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Ingestion Down?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ingestion Down?": {
+      "main": [
+        [
+          {
+            "node": "No Telemetry At All",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 60,
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

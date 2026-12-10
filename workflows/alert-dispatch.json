@@ -1,0 +1,639 @@
+{
+  "id": "smm-alert-dispatch",
+  "name": "alert-dispatch",
+  "active": false,
+  "nodes": [
+    {
+      "id": "af740c4c-4e8e-4241-ac19-267182e92027",
+      "name": "When Kicked",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "3ea1dbf8-e4a8-4bb3-a0d5-e74cb3ecb35d",
+      "name": "Sweep Every 15s",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        420
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e9e6ab57-1149-4ed7-af36-b62e6ec40474",
+      "name": "Start Drain",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { started_ms: Date.now() } }];\n"
+      },
+      "notes": "Why Code: one start time per run, ignoring the kick input."
+    },
+    {
+      "id": "7fec8fdd-93f2-42a2-aab8-7dd59cb9c219",
+      "name": "Claim Notification",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT claim_notification() AS result",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "68595720-dd5e-4d0d-a06e-6cbf30585bc6",
+      "name": "Got One?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c8832516-3519-4c61-aaf1-8c5a4b7d908c",
+              "leftValue": "={{ $json.result.notification !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4b7435ce-3f85-4546-abf7-90d7da38715b",
+      "name": "Needs AI?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c8d60fd4-d73f-4d2a-aae0-b791bcd43500",
+              "leftValue": "={{ $json.result.notification.kind === 'alert' && $json.result.notification.incident.ai_status === null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "451e473c-0ca8-4578-a07f-bd516c6e5045",
+      "name": "Prepare AI Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1100,
+        80
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "967d128b-0f8d-4f1c-a2da-bb3a7596cc09",
+              "name": "incident_id",
+              "value": "={{ $json.result.notification.incident.id }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2569a182-bc62-4cf9-a245-ddb821cbf957",
+      "name": "Analyze With AI",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        80
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "smm-ai-analyze-incident"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "a9907aba-8c22-455d-a5e4-affe84e63233",
+      "name": "Format Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst n = $('Claim Notification').first().json.result.notification;\nconst incident = n.incident;\nconst input = $input.first().json;\n// fresh AI answer if the sub-workflow ran for this item, otherwise what is stored\nconst ai = input.ai_status && input.incident_id === incident.id ? input : incident;\n\nconst titles = {\n  phase_loss: 'Phase loss',\n  voltage_out_of_range: 'Voltage out of range',\n  power_anomaly: 'Power anomaly',\n  frozen_meter: 'Frozen meter',\n  no_data: 'No data',\n};\nconst ruleSeverity = {\n  phase_loss: 'high',\n  voltage_out_of_range: 'medium',\n  power_anomaly: 'medium',\n  no_data: 'medium',\n  frozen_meter: 'low',\n};\nconst title = titles[incident.type] || incident.type;\nconst number = (v, digits) => (typeof v === 'number' ? v.toFixed(digits) : '?');\nconst values = (v) => {\n  if (!v) return 'not available';\n  const u = v.voltage_v || {};\n  return 'L1 ' + number(u.l1, 1) + ' V, L2 ' + number(u.l2, 1) + ' V, L3 ' + number(u.l3, 1) + ' V, P ' + number(v.active_power_kw, 1) + ' kW';\n};\n\nconst started = DateTime.fromISO(incident.started_at);\nconst recovery = n.kind === 'recovery';\nconst to = recovery && incident.resolved_at\n  ? String(DateTime.fromISO(incident.resolved_at).toMillis() + 120000)\n  : 'now';\nconst grafana = String($env.SMM_GRAFANA_PUBLIC_URL || n.grafana_url || 'http://127.0.0.1:3001').replace(/\\/+$/, '');\nconst link = grafana + '/d/meter-overview/meter-overview?orgId=1&var-meter=' + encodeURIComponent(incident.meter_id)\n  + '&from=' + (started.toMillis() - 600000) + '&to=' + to;\nconst meter = 'Meter: ' + incident.meter_id + ' (' + n.line_name + ')';\n\nlet lines;\nif (recovery) {\n  const seconds = Math.max(0, Math.round((DateTime.fromISO(incident.resolved_at).toMillis() - started.toMillis()) / 1000));\n  const h = Math.floor(seconds / 3600);\n  const m = Math.floor((seconds % 3600) / 60);\n  const duration = (h ? h + ' h ' : '') + (h || m ? m + ' min ' : '') + (seconds % 60) + ' s';\n  lines = [\n    'RECOVERED: ' + title,\n    meter,\n    'Duration: ' + duration,\n    'Values now: ' + values(incident.resolve_values),\n  ];\n} else {\n  const hasAi = ai.ai_status === 'ok';\n  const severity = hasAi\n    ? String(ai.severity).toUpperCase()\n    : (ruleSeverity[incident.type] || 'medium').toUpperCase() + ', rule-based';\n  lines = [\n    'ALERT [' + severity + '] ' + title,\n    meter,\n    'Started: ' + started.setZone('Europe/Warsaw').toFormat('yyyy-MM-dd HH:mm:ss') + ' (Europe/Warsaw)',\n    (incident.type === 'no_data' ? 'Last values: ' : 'Values: ') + values(incident.open_values),\n  ];\n  if (hasAi) {\n    lines.push('Probable cause: ' + ai.probable_cause);\n    lines.push('Recommendation: ' + ai.recommendation);\n  }\n}\nlines.push('Dashboard: ' + link);\nlines.push('Incident #' + incident.id);\n\nconst text = lines.join('\\n');\nreturn [{ json: { notification_id: n.id, claim_token: n.claim_token, incident_id: incident.id, text, text_html: escapeHtml(text) } }];\n"
+      },
+      "notes": "Why Code: alert and recovery layouts with severity fallback, duration and links."
+    },
+    {
+      "id": "9bd215e5-2327-4a74-ae7a-d66b2d4e7588",
+      "name": "Send Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1780,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/smm-telegram-send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text_html }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "eebf74e4-3f46-4020-a0d6-1a8b452fecc6",
+      "name": "Mark Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2000,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mark_notification_sent($1::bigint, $2, p_token => $3::uuid) AS result",
+        "options": {
+          "queryReplacement": "={{ [$('Format Message').first().json.notification_id, String($json.result?.message_id ?? ''), $('Format Message').first().json.claim_token] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "5d710d63-0cbb-4b32-ab9f-38d8d4109006",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2000,
+        340
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mark_notification_failed($1::bigint, $2, p_token => $3::uuid) AS result",
+        "options": {
+          "queryReplacement": "={{ [$('Format Message').first().json.notification_id, String($json.error?.message ?? $json.error ?? 'unknown send error'), $('Format Message').first().json.claim_token] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "cf727281-def1-49fa-aeb5-9b68fd1e074c",
+      "name": "Keep Draining?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2240,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "07260609-27fe-4339-a4b4-563de377bebb",
+              "leftValue": "={{ Date.now() - $('Start Drain').first().json.started_ms < 150000 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ecdf0333-95c6-486b-a61d-93d770a05134",
+      "name": "Claim Escalations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT claim_escalations() AS result",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "2da173be-5b2c-4515-a6e3-997ec5dfc18b",
+      "name": "Any Escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        520
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1955dbd-018d-4e1e-add3-39b29b889aa0",
+              "leftValue": "={{ $json.result.incidents.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "782475b1-69ef-4237-a381-575423764ffd",
+      "name": "Escalate Delivery",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        520
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Alert delivery failing for incident {{ $json.result.incidents.map((id) => '#' + id).join(', ') }}"
+      }
+    },
+    {
+      "id": "e3fd3f96-3080-46a8-a2a2-bc961a1ecef7",
+      "name": "1. Drain the outbox",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -40
+      ],
+      "parameters": {
+        "content": "## 1. Drain the outbox\nA kick from ingestion or the 15 s sweeper claims one due notification at a time.",
+        "width": 760,
+        "height": 120,
+        "color": 7
+      }
+    },
+    {
+      "id": "c484cefa-d0f3-4f38-a703-040befd0afe8",
+      "name": "2. Explain and send",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        -120
+      ],
+      "parameters": {
+        "content": "## 2. Explain and send\nAI only for a new alert. Telegram failures stay in the outbox with exponential backoff.",
+        "width": 820,
+        "height": 140,
+        "color": 7
+      }
+    },
+    {
+      "id": "286bae97-4bf7-4796-af84-b0125dcde725",
+      "name": "3. Escalate",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        820,
+        660
+      ],
+      "parameters": {
+        "content": "## 3. Escalate\nAfter 5 failed attempts (stored in the outbox) one run fails on purpose, so the error handler raises it.",
+        "width": 620,
+        "height": 120,
+        "color": 3
+      }
+    }
+  ],
+  "connections": {
+    "When Kicked": {
+      "main": [
+        [
+          {
+            "node": "Start Drain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sweep Every 15s": {
+      "main": [
+        [
+          {
+            "node": "Start Drain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Drain": {
+      "main": [
+        [
+          {
+            "node": "Claim Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Notification": {
+      "main": [
+        [
+          {
+            "node": "Got One?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Got One?": {
+      "main": [
+        [
+          {
+            "node": "Needs AI?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claim Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs AI?": {
+      "main": [
+        [
+          {
+            "node": "Prepare AI Input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare AI Input": {
+      "main": [
+        [
+          {
+            "node": "Analyze With AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze With AI": {
+      "main": [
+        [
+          {
+            "node": "Format Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Message": {
+      "main": [
+        [
+          {
+            "node": "Send Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Sent": {
+      "main": [
+        [
+          {
+            "node": "Keep Draining?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed": {
+      "main": [
+        [
+          {
+            "node": "Keep Draining?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Draining?": {
+      "main": [
+        [
+          {
+            "node": "Claim Notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claim Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Escalations": {
+      "main": [
+        [
+          {
+            "node": "Any Escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Escalation?": {
+      "main": [
+        [
+          {
+            "node": "Escalate Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 300,
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

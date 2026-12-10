@@ -1,0 +1,173 @@
+{
+  "id": "smm-daily-report",
+  "name": "daily-report",
+  "active": false,
+  "nodes": [
+    {
+      "id": "ba70e188-f156-48f7-a065-649a8f04bdd4",
+      "name": "Daily At 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6c2358cc-6af9-4583-ae82-0d745e88b777",
+      "name": "Get Daily Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT get_daily_report($1::date) AS result",
+        "options": {
+          "queryReplacement": "={{ [$now.setZone('Europe/Warsaw').minus({ days: 1 }).toFormat('yyyy-MM-dd')] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "3b765449-e761-43c2-aa67-d442072def56",
+      "name": "Format Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst report = $input.first().json.result;\nconst titles = {\n  phase_loss: 'Phase loss',\n  voltage_out_of_range: 'Voltage out of range',\n  power_anomaly: 'Power anomaly',\n  frozen_meter: 'Frozen meter',\n  no_data: 'No data',\n};\nconst environment = $env.SMM_APP_ENV || 'demo';\nconst lines = ['Daily energy report [' + environment + '], ' + report.date, '', 'Consumption per line:'];\nif (!report.lines.length) {\n  lines.push('- no readings');\n} else {\n  let total = 0;\n  for (const l of report.lines) {\n    total += Number(l.kwh);\n    lines.push('- ' + l.line_name + ' (' + l.meter_id + '): ' + Number(l.kwh).toFixed(1) + ' kWh');\n  }\n  lines.push('Total: ' + total.toFixed(1) + ' kWh');\n}\nlines.push('', 'Incidents by type:');\nif (!report.incidents_by_type.length) lines.push('- none');\nfor (const t of report.incidents_by_type) lines.push('- ' + (titles[t.type] || t.type) + ': ' + t.count);\nif (report.top_meters.length) {\n  lines.push('', 'Meters with most incidents:');\n  for (const m of report.top_meters) lines.push('- ' + m.line_name + ' (' + m.meter_id + '): ' + m.count);\n}\nreturn [{ json: { text_html: escapeHtml(lines.join('\\n')) } }];\n"
+      },
+      "notes": "Why Code: builds a multi-section text from the report lists."
+    },
+    {
+      "id": "b72a1296-f64e-4b23-a8b7-1911d31f6159",
+      "name": "Send Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/smm-telegram-send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text_html }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "7045a2ed-e6d2-45a9-a063-638487a90d17",
+      "name": "Daily energy report",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "content": "## Daily energy report\nYesterday (Europe/Warsaw): kWh per line, incidents by type, top 3 meters.",
+        "width": 640,
+        "height": 120,
+        "color": 7
+      }
+    },
+    {
+      "parameters": {},
+      "id": "daily-report-run-now-0001-4000-8000-000000000001",
+      "name": "Run Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "notes": "Manual entry: send this message now (also used by the automated test, which runs the workflow once with n8n execute)."
+    }
+  ],
+  "connections": {
+    "Daily At 07:00": {
+      "main": [
+        [
+          {
+            "node": "Get Daily Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Daily Report": {
+      "main": [
+        [
+          {
+            "node": "Format Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Report": {
+      "main": [
+        [
+          {
+            "node": "Send Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Now": {
+      "main": [
+        [
+          {
+            "node": "Get Daily Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

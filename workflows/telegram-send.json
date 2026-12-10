@@ -1,0 +1,143 @@
+{
+  "id": "smm-telegram-send",
+  "name": "telegram-send",
+  "active": false,
+  "nodes": [
+    {
+      "id": "fe3a5346-5388-4821-ae45-ae8e95c4a692",
+      "name": "Send Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smm-telegram-send",
+        "responseMode": "responseNode",
+        "options": {
+          "ipWhitelist": "127.0.0.1"
+        }
+      },
+      "webhookId": "f636d9a7-80c3-41a7-a41a-6c6978c7adc5"
+    },
+    {
+      "id": "e8429597-4038-43e1-a708-1bf711633ff8",
+      "name": "Send To Chat",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        300
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.SMM_TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.body.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "smm-telegram",
+          "name": "smm-telegram"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "94f65248-8795-4437-af7c-c8270a80f21a",
+      "name": "Reply Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        540,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, result: { message_id: $json.result?.message_id } }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "060bfd46-eb7a-4641-a255-470b39ccc170",
+      "name": "Reply Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        540,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, description: String($json.error?.message ?? $json.error ?? 'send failed').slice(0, 300) }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    },
+    {
+      "id": "a3cb0418-0615-4b92-a525-1907d2a8ed1e",
+      "name": "Telegram relay",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        60
+      ],
+      "parameters": {
+        "content": "## Telegram relay\nThe Telegram node has no request timeout. Callers reach it over a localhost-only webhook and give up after 10 s.",
+        "width": 760,
+        "height": 140,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Send Request": {
+      "main": [
+        [
+          {
+            "node": "Send To Chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send To Chat": {
+      "main": [
+        [
+          {
+            "node": "Reply Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 30,
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

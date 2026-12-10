@@ -1,0 +1,217 @@
+{
+  "id": "smm-error-inject",
+  "name": "error-inject",
+  "active": false,
+  "nodes": [
+    {
+      "id": "801bc087-d0af-41db-a2ce-3931bbf2cee7",
+      "name": "Inject Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "error-inject",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "c4bc3c9d-92e3-401b-a402-7d34212beea2"
+    },
+    {
+      "id": "9a97c558-7e7a-418f-a66e-f0f0069e8f8a",
+      "name": "Trigger Payload Mode?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c5a580ef-8b54-4275-ab1c-861222e62bcd",
+              "leftValue": "={{ $json.body?.mode === 'trigger_payload' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c1188bf0-e60c-4b2c-a0e6-592ae843b658",
+      "name": "Build Trigger Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nreturn [{ json: {\n  trigger: {\n    error: { message: body.message || 'Injected trigger error', node: { name: body.node || 'Meter Telemetry' } },\n    mode: 'trigger',\n  },\n  workflow: { id: 'smm-error-inject', name: 'error-inject' },\n} }];\n"
+      },
+      "notes": "Why Code: builds a nested synthetic Error Trigger payload."
+    },
+    {
+      "id": "f61644d0-3cae-496a-a444-744ccb94ddd8",
+      "name": "Call Error Handler",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "smm-error-handler"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "360daca6-a4f9-4aa0-a875-dbb2af07b10a",
+      "name": "Execution Mode?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3b8b280f-7a74-4324-ab81-3d439fd8a76a",
+              "leftValue": "={{ $json.body?.mode === 'execution' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a658c2e9-1c60-4987-ad00-693ca3b913b9",
+      "name": "Fail Execution",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ $json.body.message || 'Injected execution error' }}"
+      }
+    },
+    {
+      "id": "0146e1af-6fd8-4c3a-a7a2-c8f404dd5174",
+      "name": "Test only: error injection",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        60
+      ],
+      "parameters": {
+        "content": "## Test only: error injection\nPOST {mode, message}. mode \"execution\" fails this run, \"trigger_payload\" feeds the handler a trigger-shaped error.",
+        "width": 720,
+        "height": 140,
+        "color": 3
+      }
+    }
+  ],
+  "connections": {
+    "Inject Webhook": {
+      "main": [
+        [
+          {
+            "node": "Trigger Payload Mode?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Payload Mode?": {
+      "main": [
+        [
+          {
+            "node": "Build Trigger Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execution Mode?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Trigger Payload": {
+      "main": [
+        [
+          {
+            "node": "Call Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execution Mode?": {
+      "main": [
+        [
+          {
+            "node": "Fail Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

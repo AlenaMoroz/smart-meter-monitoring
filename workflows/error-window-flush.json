@@ -1,0 +1,324 @@
+{
+  "id": "smm-error-window-flush",
+  "name": "error-window-flush",
+  "active": false,
+  "nodes": [
+    {
+      "id": "8d3f19d4-b1b5-454e-aee8-fa2715b4977b",
+      "name": "Every Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ba0c2c87-4015-4537-a0d0-45c98166ac19",
+      "name": "Claim Summaries",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT claim_error_summaries() AS result",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "76e48686-1397-4109-a480-f9fab5c5441b",
+      "name": "Split Summaries",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "fieldToSplitOut": "result.summaries",
+        "options": {}
+      }
+    },
+    {
+      "id": "8a0b46fb-0517-4758-a5a1-8368da945c1f",
+      "name": "Format Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst environment = $env.SMM_APP_ENV || 'demo';\nconst local = (iso) => DateTime.fromISO(iso).setZone('Europe/Warsaw').toFormat('yyyy-MM-dd HH:mm:ss');\n\nreturn $input.all().map((item, index) => {\n  const s = item.json;\n  const minutes = Math.round(DateTime.fromISO(s.window_end).diff(DateTime.fromISO(s.window_start), 'minutes').minutes);\n  const text = [\n    'n8n error summary [' + environment + ']',\n    'Error repeated ' + s.occurrences + ' times in ' + minutes + (minutes === 1 ? ' minute' : ' minutes'),\n    'Workflow: ' + (s.workflow_name || 'unknown'),\n    'Node: ' + (s.node_name || 'unknown'),\n    'Error: ' + (s.error_message || 'unknown'),\n    'Window: ' + local(s.window_start) + ' to ' + local(s.window_end) + ' Europe/Warsaw',\n    'Last execution id: ' + (s.last_execution_id || 'none'),\n  ].join('\\n');\n  return {\n    json: {\n      window_id: s.window_id,\n      subject: '[' + environment + '] n8n error repeated: ' + (s.workflow_name || 'unknown'),\n      text,\n      text_html: escapeHtml(text),\n    },\n    pairedItem: { item: index },\n  };\n});\n"
+      },
+      "notes": "Why Code: multi-line text with consistent HTML escaping."
+    },
+    {
+      "id": "b495ad03-4188-48dd-a5ed-4877f42866ac",
+      "name": "Send Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/smm-telegram-send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text_html }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "825642a3-be92-492c-a5fd-cfa7b56d63a9",
+      "name": "Send Fallback Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1140,
+        440
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "={{ $env.SMM_ALERT_EMAIL_FROM }}",
+        "toEmail": "={{ $env.SMM_ALERT_EMAIL_TO }}",
+        "subject": "={{ $('Format Summary').item.json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $('Format Summary').item.json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "smm-smtp",
+          "name": "smm-smtp"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "8b37da57-9bc2-4455-adeb-52b31952e39b",
+      "name": "Both Channels Failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1380,
+        620
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "error-window-flush: both channels failed, the summary will be retried"
+      }
+    },
+    {
+      "id": "5ebb169f-1d91-4eaa-abb5-c655f2b0f358",
+      "name": "Mark Sent Telegram",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1140,
+        220
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mark_summary_sent($1::bigint, $2) AS result",
+        "options": {
+          "queryReplacement": "={{ [$('Format Summary').item.json.window_id, 'telegram'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "defbf0bf-a029-4480-a431-f85613368c7c",
+      "name": "Mark Sent Email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1380,
+        440
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mark_summary_sent($1::bigint, $2) AS result",
+        "options": {
+          "queryReplacement": "={{ [$('Format Summary').item.json.window_id, 'email'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "27b063a8-bd4a-4684-ad6f-7f0ee777dff7",
+      "name": "1. Claim expired windows",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        80
+      ],
+      "parameters": {
+        "content": "## 1. Claim expired windows\nWindows that ended with more than one occurrence, each claimed once.",
+        "width": 620,
+        "height": 120,
+        "color": 7
+      }
+    },
+    {
+      "id": "41330a29-7496-4938-ae98-11fd0a96e1dd",
+      "name": "2. Send one summary",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        640,
+        80
+      ],
+      "parameters": {
+        "content": "## 2. Send one summary\n\"Error repeated N times\". If both channels fail the window is claimed again after 5 minutes.",
+        "width": 700,
+        "height": 120,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Every Minute": {
+      "main": [
+        [
+          {
+            "node": "Claim Summaries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Summaries": {
+      "main": [
+        [
+          {
+            "node": "Split Summaries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Summaries": {
+      "main": [
+        [
+          {
+            "node": "Format Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram": {
+      "main": [
+        [
+          {
+            "node": "Mark Sent Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Fallback Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Fallback Email": {
+      "main": [
+        [
+          {
+            "node": "Mark Sent Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Both Channels Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 240,
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

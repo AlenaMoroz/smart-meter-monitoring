@@ -1,0 +1,246 @@
+# Smart Meter Monitoring: services of this case (design.md sections 1 and 11).
+#
+# n8n and PostgreSQL/TimescaleDB are NOT here: the case uses a shared instance
+# that must already run (n8n 3.4.3 and TimescaleDB, services "n8n" and
+# "postgres" on the network n8n-local_default). See
+# docker-compose.shared.example.yml for a minimal one.
+#
+#   scripts\setup.ps1           # database, credentials, workflows in the shared stack
+#   docker compose up -d        # the services below
+#
+# On the shared network, clients use the "smm-" aliases. All host ports bind to
+# 127.0.0.1. Passwords reach containers as Docker secrets (files in /run/secrets).
+
+name: smart-meter-monitoring
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0.20
+    restart: unless-stopped
+    logging: *logging
+    entrypoint: ["/bin/sh", "/mosquitto-init/entrypoint.sh"]
+    secrets:
+      - mqtt_n8n_password
+      - mqtt_sim_password
+      - mqtt_test_password
+    volumes:
+      - ./mosquitto:/mosquitto-init:ro
+    tmpfs:
+      - /mosquitto/auth:size=1m,mode=0750
+    networks:
+      default:
+        aliases: [smm-mosquitto]
+      shared:
+        aliases: [smm-mosquitto]
+    ports:
+      - "127.0.0.1:${MQTT_PORT:-1884}:1883"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "1883"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # needed to hand the password file to the "mosquitto" user and drop root
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/meter-overview.json
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    secrets:
+      - grafana_admin_password
+      - grafana_db_password
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      default:
+      shared:
+        aliases: [smm-grafana]
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+    <<: *hardening
+
+  mailpit:
+    image: axllent/mailpit:v1.21.8
+    restart: unless-stopped
+    logging: *logging
+    networks:
+      default:
+        aliases: [smm-mailpit]
+      shared:
+        aliases: [smm-mailpit]
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8026}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    <<: *hardening
+
+  simulator:
+    build:
+      context: ./scripts
+      target: simulator
+    restart: unless-stopped
+    logging: *logging
+    init: true
+    environment:
+      MQTT_HOST: smm-mosquitto
+      MQTT_PORT: "1883"
+      MQTT_USERNAME: simulator
+      MQTT_PASSWORD_FILE: /run/secrets/mqtt_sim_password
+      SIM_INTERVAL_S: ${SIM_INTERVAL_S:-5}
+      SIM_SEED: ${SIM_SEED:-42}
+      SIM_SCHEDULE: ${SIM_SCHEDULE:-off}
+      SIM_STATE_FILE: /state/energy.json
+    secrets:
+      - mqtt_sim_password
+    volumes:
+      - sim-state:/state
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    <<: *hardening
+
+  # ---------------------------------------------------------------------------
+  # Test profile: mock Telegram/Anthropic and the test harness.
+  # ---------------------------------------------------------------------------
+  mock:
+    profiles: ["test"]
+    build:
+      context: ./scripts
+      target: mock
+    restart: "no"
+    logging: *logging
+    init: true
+    environment:
+      MOCK_PORT: "8080"
+      # how long the "timeout" failure mode keeps a request hanging
+      MOCK_TIMEOUT_DELAY_S: ${MOCK_TIMEOUT_DELAY_S:-20}
+    networks:
+      default:
+        aliases: [smm-mock]
+      shared:
+        aliases: [smm-mock]
+    ports:
+      - "127.0.0.1:${MOCK_HOST_PORT:-8089}:8080"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    <<: *hardening
+
+  tests:
+    profiles: ["test"]
+    build:
+      context: ./scripts
+      target: tests
+    logging: *logging
+    init: true
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: smm_metering
+      PGUSER: smm_app
+      PGPASSWORD_FILE: /run/secrets/meter_db_password
+      MQTT_HOST: smm-mosquitto
+      MQTT_PORT: "1883"
+      MQTT_USERNAME: tests
+      MQTT_PASSWORD_FILE: /run/secrets/mqtt_test_password
+      MOCK_URL: http://smm-mock:8080
+      MAILPIT_URL: http://smm-mailpit:8025
+      N8N_URL: http://n8n:5678
+      GRAFANA_URL: http://smm-grafana:3000
+      WORKFLOWS_DIR: /workflows
+      RESULTS_DIR: /results
+      SIM_INTERVAL_S: ${SIM_INTERVAL_S:-5}
+      NO_DATA_TIMEOUT_S: ${NO_DATA_TIMEOUT_S:-45}
+      ERROR_WINDOW_MIN: ${ERROR_WINDOW_MIN:-15}
+    secrets:
+      - meter_db_password
+      - mqtt_test_password
+    volumes:
+      - ./workflows:/workflows:ro
+      - ./test-results:/results
+    networks:
+      default:
+      shared:
+    depends_on:
+      mock:
+        condition: service_healthy
+    <<: *hardening
+
+networks:
+  default:
+  shared:
+    name: ${SHARED_NETWORK:-n8n-local_default}
+    external: true
+
+secrets:
+  meter_db_password:
+    environment: METER_DB_PASSWORD
+  grafana_db_password:
+    environment: GRAFANA_DB_PASSWORD
+  grafana_admin_password:
+    environment: GRAFANA_ADMIN_PASSWORD
+  mqtt_n8n_password:
+    environment: MQTT_N8N_PASSWORD
+  mqtt_sim_password:
+    environment: MQTT_SIM_PASSWORD
+  mqtt_test_password:
+    environment: MQTT_TEST_PASSWORD
+
+volumes:
+  grafana-data:
+  sim-state:
+
+# Compose fails early with a clear message when a required secret is missing.
+x-required:
+  - ${METER_DB_PASSWORD:?set it in .env}
+  - ${GRAFANA_DB_PASSWORD:?set it in .env}
+  - ${GRAFANA_ADMIN_PASSWORD:?set it in .env}
+  - ${MQTT_N8N_PASSWORD:?set it in .env}
+  - ${MQTT_SIM_PASSWORD:?set it in .env}
+  - ${MQTT_TEST_PASSWORD:?set it in .env}

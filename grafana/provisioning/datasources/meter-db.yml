@@ -1,0 +1,24 @@
+apiVersion: 1
+
+datasources:
+  - name: Metering DB
+    uid: meter-db
+    type: grafana-postgresql-datasource
+    access: proxy
+    # the shared PostgreSQL server, reached over the network n8n-local_default
+    url: postgres:5432
+    # read-only role: SELECT on the tables the dashboard needs, nothing else
+    user: smm_grafana_ro
+    isDefault: true
+    editable: false
+    jsonData:
+      database: smm_metering
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: true
+      # the server is shared: keep the pool small
+      maxOpenConns: 5
+      maxIdleConns: 2
+      connMaxLifetime: 14400
+    secureJsonData:
+      password: $__file{/run/secrets/grafana_db_password}

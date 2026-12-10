@@ -1,0 +1,14 @@
+# Topic permissions per MQTT user.
+
+user n8n
+topic read meters/+/telemetry
+
+# write on sim/control is used by "inject.py" inside the simulator container
+user simulator
+topic write meters/+/telemetry
+topic readwrite sim/control
+topic write sim/events
+
+user tests
+topic readwrite meters/#
+topic readwrite sim/#

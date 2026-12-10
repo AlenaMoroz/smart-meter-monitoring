@@ -1,0 +1,448 @@
+{
+  "id": "smm-error-handler",
+  "name": "error-handler",
+  "active": false,
+  "nodes": [
+    {
+      "id": "acedbd14-5a96-4868-a5f6-0c260a2a98e1",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "4d2362f4-6826-4253-a48b-5c94b875c60a",
+      "name": "When Called By Test",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        420
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "b83e2d31-9fbf-444c-acbd-b134576ddbdc",
+      "name": "Normalize And Mask",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Accepts both Error Trigger shapes. Must never throw.\nconst input = $input.first().json || {};\nconst str = (v) => {\n  if (v === undefined || v === null) return '';\n  if (typeof v === 'string') return v;\n  try { return JSON.stringify(v); } catch (e) { return String(v); }\n};\nconst escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst exec = input.execution || null;\nconst trig = input.trigger || null;\nconst source = !exec && trig ? 'trigger' : 'execution';\nconst error = (source === 'trigger' ? trig.error : exec && exec.error) || {};\nconst flow = input.workflow || {};\n\nconst parts = [str(error.message)];\nif (source === 'trigger' || !parts[0]) {\n  const cause = error.cause && error.cause.message ? error.cause.message : error.cause;\n  for (const extra of [str(error.description), str(cause)]) {\n    if (extra && !parts.includes(extra)) parts.push(extra);\n  }\n}\nconst raw = parts.filter(Boolean).join(' | ') || 'unknown';\n\n// Mask the whole message first, then truncate (the cap only bounds regex work).\nconst rules = [\n  [/\\d{6,12}:[A-Za-z0-9_-]{30,}/gi, '[TOKEN]'],\n  [/sk-[A-Za-z0-9_-]{8,}/gi, '[KEY]'],\n  [/(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]+/gi, '$1 [TOKEN]'],\n  [/eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+/gi, '[TOKEN]'],\n  [/:\\/\\/[^\\/\\s:@]+:[^\\/\\s@]+@/gi, '://[CREDENTIALS]@'],\n  [/(password|passwd|pwd|secret|token|api[_-]?key)([\"']?\\s*[:=]\\s*[\"']?)[^\\s\"',&}]+/gi, '$1$2[SECRET]'],\n  [/([?&](key|access_token|auth|sig|signature)=)[^&\\s\"']+/gi, '$1[SECRET]'],\n  [/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/gi, '[EMAIL]'],\n  [/\\+\\d[\\d ()-]{7,}\\d/g, '[PHONE]'],\n  [/\\b\\d{3}[ -]?\\d{3}[ -]?\\d{3}\\b/g, '[PHONE]'],\n];\nconst mask = (text) => rules.reduce((t, [pattern, replacement]) => t.replace(pattern, replacement), text);\nconst message = mask(raw.slice(0, 20000)).slice(0, 500);\n\nconst workflowName = str(flow.name) || 'unknown';\nconst workflowId = str(flow.id) || 'unknown';\nconst nodeName = source === 'trigger'\n  ? str(error.node && error.node.name) || '(trigger)'\n  : str(exec && exec.lastNodeExecuted) || str(error.node && error.node.name) || 'unknown';\nconst executionId = source === 'execution' ? str(exec && exec.id) : '';\n\nconst base = String($env.SMM_N8N_BASE_URL || 'http://127.0.0.1:5678/').replace(/\\/*$/, '/');\nlet url = base;\nif (workflowId !== 'unknown') {\n  url += 'workflow/' + encodeURIComponent(workflowId);\n  if (executionId) url += '/executions/' + encodeURIComponent(executionId);\n}\n\nconst environment = $env.SMM_APP_ENV || 'demo';\nconst text = [\n  'n8n error [' + environment + ']',\n  'Workflow: ' + workflowName,\n  'Node: ' + nodeName,\n  'Error: ' + message,\n  'Time: ' + DateTime.now().setZone('Europe/Warsaw').toFormat('yyyy-MM-dd HH:mm:ss') + ' Europe/Warsaw',\n  (executionId ? 'Execution: ' : 'Workflow link: ') + url,\n].join('\\n');\n\nreturn [{ json: {\n  source,\n  workflow_name: workflowName,\n  workflow_id: workflowId,\n  node_name: nodeName,\n  error_message: message,\n  execution_id: executionId,\n  execution_url: url,\n  occurred_at: new Date().toISOString(),\n  environment,\n  subject: '[' + environment + '] n8n error: ' + workflowName,\n  text,\n  text_html: escapeHtml(text),\n} }];\n"
+      },
+      "notes": "Why Code: two payload shapes (execution and trigger) and regex masking."
+    },
+    {
+      "id": "4225384f-d1b9-4b27-aa5a-7d89d1a17315",
+      "name": "Register Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT register_error($1, $2, $3, $4, $5, $6) AS result",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow_name, $json.node_name, $json.error_message, $json.execution_id, $json.source, $json.environment] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "bec9c102-c675-47e4-a590-151d2c0b9772",
+      "name": "Should Notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "176fa5e0-80c0-4a73-abe5-37076339d33f",
+              "leftValue": "={{ $json.result.action === 'notify' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "abfc7d15-37a0-4fbd-aa66-58750dd51f55",
+      "name": "DB Down Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        440
+      ],
+      "parameters": {
+        "jsCode": "// Alert even without the database: at most one delivered message per workflow+node\n// per 15 minutes. The key is stored by \"Record Delivery\", only after a send worked.\nconst e = $('Normalize And Mask').first().json;\nconst sentAt = ($getWorkflowStaticData('global').throttle || {})[e.workflow_name + '|' + e.node_name];\nif (sentAt && Date.now() - sentAt < 15 * 60 * 1000) return [];\n\nconst note = '\\nNote: error log unavailable';\nreturn [{ json: { subject: e.subject, text: e.text + note, text_html: e.text_html + note } }];\n"
+      },
+      "notes": "Why Code: throttle state across runs while the database is unavailable."
+    },
+    {
+      "id": "2af47ce9-02fa-466b-a046-f7a3ebf7542d",
+      "name": "Send Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/smm-telegram-send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('DB Down Fallback').isExecuted ? $('DB Down Fallback').first().json.text_html : $('Normalize And Mask').first().json.text_html }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6ca4fb40-d917-4872-a965-e56c804a9126",
+      "name": "Send Fallback Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1240,
+        460
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "={{ $env.SMM_ALERT_EMAIL_FROM }}",
+        "toEmail": "={{ $env.SMM_ALERT_EMAIL_TO }}",
+        "subject": "={{ $('DB Down Fallback').isExecuted ? $('DB Down Fallback').first().json.subject : $('Normalize And Mask').first().json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $('DB Down Fallback').isExecuted ? $('DB Down Fallback').first().json.text : $('Normalize And Mask').first().json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "smm-smtp",
+          "name": "smm-smtp"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c8ec3116-511f-4033-ad64-01c2b6a85df8",
+      "name": "Record Delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        280
+      ],
+      "parameters": {
+        "jsCode": "const channel = $('Send Fallback Email').isExecuted ? 'email' : 'telegram';\nif ($('DB Down Fallback').isExecuted) {\n  const e = $('Normalize And Mask').first().json;\n  const store = $getWorkflowStaticData('global');\n  const now = Date.now();\n  store.throttle = store.throttle || {};\n  for (const key of Object.keys(store.throttle)) {\n    if (now - store.throttle[key] >= 15 * 60 * 1000) delete store.throttle[key];\n  }\n  store.throttle[e.workflow_name + '|' + e.node_name] = now;\n  return []; // nothing to mark in the database\n}\nreturn [{ json: { channel } }];\n"
+      },
+      "notes": "Why Code: writes the database-down throttle state only after a delivery."
+    },
+    {
+      "id": "55e9014a-f047-46fb-afe0-cd2c671f3be5",
+      "name": "Mark Notified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1720,
+        280
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mark_error_notified($1::bigint, $2::bigint, $3) AS result",
+        "options": {
+          "queryReplacement": "={{ [$('Register Error').first().json.result.error_id, $('Register Error').first().json.result.window_id, $json.channel] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "d3d8e691-d0e3-4a3f-a390-0ae7168fcd65",
+      "name": "Release Window",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1480,
+        560
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT release_error_window($1::bigint) AS result",
+        "options": {
+          "queryReplacement": "={{ [$('DB Down Fallback').isExecuted ? null : $('Register Error').first().json.result.window_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "2665285c-9c2d-45ae-ad4c-bf2862c461e1",
+      "name": "Both Channels Failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1720,
+        560
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "error-handler: both channels failed"
+      }
+    },
+    {
+      "id": "7ae3546a-0f24-4183-ac3b-134598d12d27",
+      "name": "1. Capture and mask",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        20
+      ],
+      "parameters": {
+        "content": "## 1. Capture and mask\nAny failed workflow lands here. Secrets and personal data are masked before storage or sending.",
+        "width": 500,
+        "height": 140,
+        "color": 7
+      }
+    },
+    {
+      "id": "4a0c16d3-6d0a-4222-ade8-fe042691eb9a",
+      "name": "2. Log and deduplicate",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        500,
+        20
+      ],
+      "parameters": {
+        "content": "## 2. Log and deduplicate\nOne message per error fingerprint per window. Works without the database too.",
+        "width": 400,
+        "height": 140,
+        "color": 7
+      }
+    },
+    {
+      "id": "272998ad-6a0b-4cca-a76d-d19e44d96571",
+      "name": "3. Notify",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        960,
+        20
+      ],
+      "parameters": {
+        "content": "## 3. Notify\nTelegram first, email if Telegram fails, visible failed execution if both fail.",
+        "width": 640,
+        "height": 140,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize And Mask",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Called By Test": {
+      "main": [
+        [
+          {
+            "node": "Normalize And Mask",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize And Mask": {
+      "main": [
+        [
+          {
+            "node": "Register Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register Error": {
+      "main": [
+        [
+          {
+            "node": "Should Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "DB Down Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Notify?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DB Down Fallback": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram": {
+      "main": [
+        [
+          {
+            "node": "Record Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Fallback Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Fallback Email": {
+      "main": [
+        [
+          {
+            "node": "Record Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Delivery": {
+      "main": [
+        [
+          {
+            "node": "Mark Notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release Window": {
+      "main": [
+        [
+          {
+            "node": "Both Channels Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "executionTimeout": 120,
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "smm-error-window-flush,smm-error-test,smm-ai-analyze-incident,smm-alert-dispatch,smm-meter-ingest,smm-meter-missing-data-check,smm-error-digest,smm-daily-report,smm-error-inject,smm-telegram-send"
+  },
+  "pinData": {}
+}

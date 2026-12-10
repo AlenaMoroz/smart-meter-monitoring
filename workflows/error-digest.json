@@ -1,0 +1,171 @@
+{
+  "id": "smm-error-digest",
+  "name": "error-digest",
+  "active": false,
+  "nodes": [
+    {
+      "id": "6ddd0064-1a9e-4cb6-ae78-e3aaadc46639",
+      "name": "Daily At 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a10d469d-d6d5-4b38-a64b-2769753ef0f1",
+      "name": "Get Error Digest",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT get_error_digest(24) AS result",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "c460968d-334f-4769-af96-bf2c63f3ff99",
+      "name": "Format Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst digest = $input.first().json.result;\nconst environment = $env.SMM_APP_ENV || 'demo';\nconst lines = ['n8n error digest [' + environment + '], last 24 hours'];\nif (!digest.total) {\n  lines.push('No errors in the last 24 hours');\n} else {\n  lines.push('Total errors: ' + digest.total, '', 'By workflow:');\n  for (const w of digest.by_workflow) lines.push('- ' + w.workflow_name + ': ' + w.count);\n  lines.push('', 'Top errors:');\n  digest.top.forEach((e, i) => {\n    lines.push((i + 1) + '. ' + e.count + 'x ' + e.workflow_name + ' / ' + e.node_name + ': ' + String(e.error_message).slice(0, 200));\n  });\n}\nreturn [{ json: { text_html: escapeHtml(lines.join('\\n')) } }];\n"
+      },
+      "notes": "Why Code: builds a multi-section text from the digest lists."
+    },
+    {
+      "id": "8f8aa34a-dcf4-4350-aa06-10b3677c504c",
+      "name": "Send Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/smm-telegram-send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.text_html }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "26c3d8fd-0dea-491d-a768-002321acc15b",
+      "name": "Daily error digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "content": "## Daily error digest\nCounts per workflow and the top 3 errors of the last 24 hours, from error_log.",
+        "width": 640,
+        "height": 120,
+        "color": 7
+      }
+    },
+    {
+      "parameters": {},
+      "id": "error-digest-run-now-0001-4000-8000-000000000001",
+      "name": "Run Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "notes": "Manual entry: send this message now (also used by the automated test, which runs the workflow once with n8n execute)."
+    }
+  ],
+  "connections": {
+    "Daily At 08:00": {
+      "main": [
+        [
+          {
+            "node": "Get Error Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Error Digest": {
+      "main": [
+        [
+          {
+            "node": "Format Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Digest": {
+      "main": [
+        [
+          {
+            "node": "Send Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Now": {
+      "main": [
+        [
+          {
+            "node": "Get Error Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}

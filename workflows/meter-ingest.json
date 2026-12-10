@@ -1,0 +1,185 @@
+{
+  "id": "smm-meter-ingest",
+  "name": "meter-ingest",
+  "active": false,
+  "nodes": [
+    {
+      "id": "ae88907b-f385-4c8b-a3f2-c663b5de2f7c",
+      "name": "Meter Telemetry",
+      "type": "n8n-nodes-base.mqttTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "topics": "meters/+/telemetry:1",
+        "options": {}
+      },
+      "credentials": {
+        "mqtt": {
+          "id": "smm-mqtt",
+          "name": "smm-mqtt"
+        }
+      }
+    },
+    {
+      "id": "11372054-0992-4b9f-a8de-a89fdf2baffb",
+      "name": "Ingest Message",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT ingest_message($1, $2) AS result",
+        "options": {
+          "queryReplacement": "={{ [$json.topic, String($json.message ?? '').base64Encode()] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smm-db",
+          "name": "smm-db"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "56ed56ea-5961-48f6-ad4a-4a062cf03dab",
+      "name": "Has Events?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ab0a1bfe-e706-43ea-a1ac-7214cab807e8",
+              "leftValue": "={{ $json.result.events.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dd022982-249f-428b-aba9-bfef42f18a2e",
+      "name": "Kick Dispatch",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "smm-alert-dispatch"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "23a83768-435c-42f5-ac4b-60d5efd8cc9a",
+      "name": "1. Validate, store, detect",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "content": "## 1. Validate, store, detect\nOne SQL function per message: bad data is logged and rejected, detection is deterministic.",
+        "width": 520,
+        "height": 140,
+        "color": 7
+      }
+    },
+    {
+      "id": "6113f655-234e-488f-ad89-3b427b34a915",
+      "name": "2. Kick alerts",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        520,
+        40
+      ],
+      "parameters": {
+        "content": "## 2. Kick alerts\nOnly when an incident opened or recovered. The 15 s sweeper covers a failed kick.",
+        "width": 420,
+        "height": 120,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Meter Telemetry": {
+      "main": [
+        [
+          {
+            "node": "Ingest Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ingest Message": {
+      "main": [
+        [
+          {
+            "node": "Has Events?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Events?": {
+      "main": [
+        [
+          {
+            "node": "Kick Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 30,
+    "errorWorkflow": "smm-error-handler"
+  },
+  "pinData": {}
+}
